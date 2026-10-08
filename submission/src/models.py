@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
@@ -17,12 +17,16 @@ from sqlalchemy.orm import relationship
 from .db import Base
 
 
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class Institution(Base):
     __tablename__ = "institutions"
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(200), nullable=False, unique=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class User(Base):
@@ -40,7 +44,7 @@ class User(Base):
     hashed_password = Column(String(255), nullable=False)
     role = Column(String(40), nullable=False)
     institution_id = Column(Integer, ForeignKey("institutions.id"), nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class Batch(Base):
@@ -49,7 +53,7 @@ class Batch(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(200), nullable=False)
     institution_id = Column(Integer, ForeignKey("institutions.id"), nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class BatchTrainer(Base):
@@ -91,7 +95,7 @@ class Session(Base):
     date = Column(Date, nullable=False)
     start_time = Column(Time, nullable=False)
     end_time = Column(Time, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
 
 
 class Attendance(Base):
@@ -105,7 +109,7 @@ class Attendance(Base):
     session_id = Column(Integer, ForeignKey("sessions.id"), nullable=False)
     student_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     status = Column(String(20), nullable=False)
-    marked_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    marked_at = Column(DateTime, default=utcnow, nullable=False)
 
     student = relationship("User", foreign_keys=[student_id])
     session = relationship("Session", foreign_keys=[session_id])

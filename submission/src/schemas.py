@@ -4,6 +4,16 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
+class ErrorDetail(BaseModel):
+    code: str
+    message: str
+    details: Optional[dict | list | str] = None
+
+
+class ErrorEnvelope(BaseModel):
+    error: ErrorDetail
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"

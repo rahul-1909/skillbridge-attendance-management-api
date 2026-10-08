@@ -1,13 +1,17 @@
 import os
 import secrets
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import func
+from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from .auth import (
@@ -22,7 +26,16 @@ from .dependencies import (
     get_current_user,
     require_roles,
 )
-from .models import Attendance, Batch, BatchInvite, BatchStudent, BatchTrainer, Institution, Session as SessionModel, User
+from .models import (
+    Attendance,
+    Batch,
+    BatchInvite,
+    BatchStudent,
+    BatchTrainer,
+    Institution,
+    Session as SessionModel,
+    User,
+)
 from .schemas import (
     AttendanceListResponse,
     AttendanceMarkRequest,
@@ -30,6 +43,7 @@ from .schemas import (
     BatchInviteCreate,
     BatchJoinRequest,
     BatchSummaryResponse,
+    ErrorEnvelope,
     InstitutionCreate,
     InstitutionSummaryResponse,
     LoginRequest,
@@ -47,8 +61,28 @@ load_dotenv()
 MONITORING_API_KEY = os.getenv("MONITORING_API_KEY", "monitoring-dev-key")
 BASE_DIR = Path(__file__).resolve().parent
 IST = timezone(timedelta(hours=5, minutes=30))
+AUTO_SEED = os.getenv("AUTO_SEED", "true").lower() in ("true", "1")
 
-app = FastAPI(title="SkillBridge Attendance API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    if AUTO_SEED:
+        try:
+            from .seed import run_seed
+            run_seed()
+        except Exception as e:
+            print(f"Auto-seed status: {e}")
+    yield
+
+
+app = FastAPI(
+    title="SkillBridge Attendance API",
+    version="1.0.0",
+    docs_url="/docs",
+    redoc_url=None,
+    lifespan=lifespan,
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -59,17 +93,98 @@ app.add_middleware(
 )
 
 
-AUTO_SEED = os.getenv("AUTO_SEED", "true").lower() in ("true", "1")
+@app.exception_handler(HTTPException)
+async def custom_http_exception_handler(request: Request, exc: HTTPException):
+    code_map = {
+        400: "BAD_REQUEST",
+        401: "UNAUTHORIZED",
+        403: "FORBIDDEN",
+        404: "NOT_FOUND",
+        405: "METHOD_NOT_ALLOWED",
+        409: "CONFLICT",
+        410: "GONE",
+        422: "VALIDATION_ERROR",
+        500: "INTERNAL_SERVER_ERROR",
+    }
+    code = code_map.get(exc.status_code, f"HTTP_{exc.status_code}")
+    message = exc.detail if isinstance(exc.detail, str) else "Request error"
+    details = exc.detail if not isinstance(exc.detail, str) else None
+    headers = getattr(exc, "headers", None)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": {"code": code, "message": message, "details": details}},
+        headers=headers,
+    )
 
-@app.on_event("startup")
-def startup() -> None:
-    Base.metadata.create_all(bind=engine)
-    if AUTO_SEED:
-        try:
-            from .seed import run_seed
-            run_seed()
-        except Exception as e:
-            print(f"Auto-seed status: {e}")
+
+@app.exception_handler(405)
+async def custom_405_handler(request: Request, exc):
+    return JSONResponse(
+        status_code=status.HTTP_405_METHOD_NOT_ALLOWED,
+        content={
+            "error": {
+                "code": "METHOD_NOT_ALLOWED",
+                "message": f"Method {request.method} not allowed",
+                "details": f"The {request.method} method is not allowed for {request.url.path}",
+            }
+        },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        content={
+            "error": {
+                "code": "VALIDATION_ERROR",
+                "message": "Invalid request parameters",
+                "details": exc.errors(),
+            }
+        },
+    )
+
+
+@app.exception_handler(IntegrityError)
+async def integrity_error_handler(request: Request, exc: IntegrityError):
+    return JSONResponse(
+        status_code=status.HTTP_409_CONFLICT,
+        content={
+            "error": {
+                "code": "RESOURCE_CONFLICT",
+                "message": "Database integrity constraint violated",
+                "details": "A record with matching unique constraints already exists or an invalid reference was provided",
+            }
+        },
+    )
+
+
+@app.exception_handler(SQLAlchemyError)
+async def generic_sqlalchemy_error_handler(request: Request, exc: SQLAlchemyError):
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": {
+                "code": "DATABASE_ERROR",
+                "message": "An unexpected database error occurred",
+                "details": None,
+            }
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": {
+                "code": "INTERNAL_SERVER_ERROR",
+                "message": "An unexpected server error occurred",
+                "details": None,
+            }
+        },
+    )
 
 
 @app.get("/")
@@ -94,7 +209,7 @@ def api_tester() -> FileResponse:
 
 @app.get("/role/{role_name}")
 def role_frontend(role_name: str) -> FileResponse:
-    if role_name in ["trainer", "student", "institution", "programme_manager", "monitoring_officer"]:
+    if role_name in ["student", "trainer", "institution", "programme_manager", "monitoring_officer"]:
         return FileResponse(BASE_DIR / "frontend" / "application.html")
     raise HTTPException(status_code=404, detail="Role not found")
 
@@ -106,7 +221,7 @@ def get_current_ist_time():
         "ist_time": now.strftime("%H:%M:%S"),
         "ist_date": str(now.date()),
         "iso": now.isoformat(),
-        "timezone": "Asia/Kolkata (IST, UTC+05:30)"
+        "timezone": "Asia/Kolkata (IST, UTC+05:30)",
     }
 
 
@@ -114,19 +229,19 @@ def get_current_ist_time():
 def signup(payload: SignupRequest, db: Session = Depends(get_db)):
     allowed_roles = {"student", "trainer", "institution", "programme_manager", "monitoring_officer"}
     if payload.role not in allowed_roles:
-        raise HTTPException(status_code=422, detail="Invalid role")
+        raise HTTPException(status_code=422, detail="Invalid role specified")
 
     existing = db.query(User).filter(User.email == payload.email.lower()).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
 
     if payload.role in {"student", "trainer", "institution"} and not payload.institution_id:
-        raise HTTPException(status_code=422, detail="institution_id is required for this role")
+        raise HTTPException(status_code=422, detail="institution_id is required for student, trainer, and institution roles")
 
     if payload.institution_id:
         institution = db.query(Institution).filter(Institution.id == payload.institution_id).first()
         if not institution:
-            raise HTTPException(status_code=404, detail="Institution not found")
+            raise HTTPException(status_code=404, detail="Referenced institution does not exist")
 
     user = User(
         name=payload.name,
@@ -147,7 +262,7 @@ def signup(payload: SignupRequest, db: Session = Depends(get_db)):
 def login(payload: LoginRequest, db: Session = Depends(get_db)):
     user = db.query(User).filter(User.email == payload.email.lower()).first()
     if not user or not verify_password(payload.password, user.hashed_password):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
+        raise HTTPException(status_code=401, detail="Invalid email or password")
 
     token = create_access_token(user_id=user.id, role=user.role)
     return TokenResponse(access_token=token)
@@ -158,8 +273,8 @@ def create_monitoring_readonly_token(
     payload: MonitoringTokenRequest,
     current_user: User = Depends(require_roles("monitoring_officer")),
 ):
-    if payload.key != MONITORING_API_KEY:
-        raise HTTPException(status_code=401, detail="Invalid API key")
+    if not secrets.compare_digest(payload.key, MONITORING_API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid monitoring secret key")
 
     token = create_monitoring_token(user_id=current_user.id, role=current_user.role)
     return TokenResponse(access_token=token)
@@ -173,12 +288,13 @@ def create_institution(
 ):
     existing = db.query(Institution).filter(Institution.name == payload.name).first()
     if existing:
-        raise HTTPException(status_code=400, detail="Institution already exists")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Institution name already exists")
 
     institution = Institution(name=payload.name)
     db.add(institution)
     db.commit()
-    return MessageResponse(message="Institution created")
+    db.refresh(institution)
+    return MessageResponse(message=f"Institution created with id {institution.id}")
 
 
 @app.post("/batches", response_model=MessageResponse)
@@ -192,7 +308,7 @@ def create_batch(
         institution_id = current_user.institution_id
 
     if not institution_id:
-        raise HTTPException(status_code=422, detail="institution_id required")
+        raise HTTPException(status_code=422, detail="institution_id is required")
 
     institution = db.query(Institution).filter(Institution.id == institution_id).first()
     if not institution:
@@ -232,7 +348,7 @@ def generate_invite(
         batch_id=batch_id,
         token=secrets.token_urlsafe(24),
         created_by=current_user.id,
-        expires_at=datetime.utcnow() + timedelta(hours=payload.expires_in_hours),
+        expires_at=datetime.now(timezone.utc) + timedelta(hours=payload.expires_in_hours),
         used=False,
     )
     db.add(invite)
@@ -248,11 +364,17 @@ def join_batch(
 ):
     invite = db.query(BatchInvite).filter(BatchInvite.token == payload.token).first()
     if not invite:
-        raise HTTPException(status_code=404, detail="Invite not found")
+        raise HTTPException(status_code=404, detail="Invite token not found")
     if invite.used:
-        raise HTTPException(status_code=403, detail="Invite already used")
-    if invite.expires_at < datetime.utcnow():
-        raise HTTPException(status_code=401, detail="Invite expired")
+        raise HTTPException(status_code=400, detail="Invite token has already been used")
+
+    now_utc = datetime.now(timezone.utc)
+    invite_exp = invite.expires_at
+    if invite_exp.tzinfo is None:
+        invite_exp = invite_exp.replace(tzinfo=timezone.utc)
+
+    if invite_exp < now_utc:
+        raise HTTPException(status_code=400, detail="Invite token has expired")
 
     exists = (
         db.query(BatchStudent)
@@ -260,7 +382,7 @@ def join_batch(
         .first()
     )
     if exists:
-        raise HTTPException(status_code=400, detail="Student already joined this batch")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Student has already joined this batch")
 
     db.add(BatchStudent(batch_id=invite.batch_id, student_id=current_user.id))
     invite.used = True
@@ -329,12 +451,16 @@ def mark_attendance(
     now = datetime.now(IST)
     current_date = now.date()
     current_time = now.time().replace(tzinfo=None)
+
     is_active = (
         session.date == current_date
         and session.start_time <= current_time <= session.end_time
     )
     if not is_active:
-        raise HTTPException(status_code=403, detail="Session is not currently active")
+        raise HTTPException(
+            status_code=403,
+            detail=f"Session is not currently active. Active window: {session.date} {session.start_time} - {session.end_time} IST",
+        )
 
     existing = (
         db.query(Attendance)
@@ -343,16 +469,16 @@ def mark_attendance(
     )
     if existing:
         existing.status = payload.status
-        existing.marked_at = datetime.utcnow()
-    else:
-        db.add(
-            Attendance(
-                session_id=session.id,
-                student_id=current_user.id,
-                status=payload.status,
-            )
-        )
+        existing.marked_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        db.commit()
+        return MessageResponse(message=f"Attendance updated to {payload.status}")
 
+    attendance_record = Attendance(
+        session_id=session.id,
+        student_id=current_user.id,
+        status=payload.status,
+    )
+    db.add(attendance_record)
     db.commit()
     return MessageResponse(message="Attendance marked")
 
@@ -367,7 +493,7 @@ def get_session_attendance(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     if session.trainer_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Trainer cannot view this session")
+        raise HTTPException(status_code=403, detail="Trainer cannot view attendance for sessions assigned to other trainers")
 
     rows = (
         db.query(Attendance, User)
@@ -398,7 +524,7 @@ def batch_summary(
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
     if batch.institution_id != current_user.institution_id:
-        raise HTTPException(status_code=403, detail="Not allowed for this batch")
+        raise HTTPException(status_code=403, detail="Not allowed to view batches belonging to another institution")
 
     total_sessions = db.query(SessionModel).filter(SessionModel.batch_id == batch_id).count()
 
@@ -435,7 +561,9 @@ def institution_summary(
     batch_ids = [row[0] for row in batch_ids_query.all()]
 
     total_batches = len(batch_ids)
-    total_sessions = db.query(SessionModel).filter(SessionModel.batch_id.in_(batch_ids)).count() if batch_ids else 0
+    total_sessions = (
+        db.query(SessionModel).filter(SessionModel.batch_id.in_(batch_ids)).count() if batch_ids else 0
+    )
     total_students = (
         db.query(func.count(func.distinct(BatchStudent.student_id)))
         .filter(BatchStudent.batch_id.in_(batch_ids))

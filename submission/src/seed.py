@@ -1,4 +1,4 @@
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -161,7 +161,7 @@ def run_seed() -> None:
                         session_id=session.id,
                         student_id=bs.student_id,
                         status=status,
-                        marked_at=datetime.utcnow() - timedelta(hours=idx),
+                        marked_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=idx),
                     )
                 )
 

@@ -896,6 +896,17 @@
       setTimeout(() => { el.style.display = "none"; }, 3500);
     }
 
+    function getErrMsg(data, fallback = "Operation failed") {
+      if (data?.error?.message) return data.error.message;
+      if (data?.message) return data.message;
+      if (data?.detail) {
+        if (typeof data.detail === "string") return data.detail;
+        if (Array.isArray(data.detail)) return data.detail.map(d => d.msg || JSON.stringify(d)).join(", ");
+        return JSON.stringify(data.detail);
+      }
+      return fallback;
+    }
+
     async function apiCall(endpoint, method = "GET", body = null, useMon = false) {
       const token = useMon ? monToken : accessToken;
       const headers = { "Content-Type": "application/json" };
@@ -909,10 +920,16 @@
         });
         const data = await res.json().catch(() => ({}));
         logApi(method, endpoint, res.status, data);
+        if (res.status === 401 && !useMon) {
+          handleLogout();
+          showToast("Session expired. Please sign in again.");
+        } else if (res.status === 403) {
+          showToast(getErrMsg(data, "Permission denied for this role"));
+        }
         return { status: res.status, data };
       } catch (err) {
         logApi(method, endpoint, "ERR", { error: err.message });
-        return { status: 500, data: { detail: err.message } };
+        return { status: 500, data: { error: { message: err.message } } };
       }
     }
 
@@ -972,7 +989,7 @@
           initApp();
           showToast("Signed in successfully.");
         } else {
-          showToast(data.detail || "Authentication failed.");
+          showToast(getErrMsg(data, "Authentication failed."));
         }
       } else {
         const name = document.getElementById("auth-name").value.trim();
@@ -988,7 +1005,7 @@
           initApp();
           showToast("Account created.");
         } else {
-          showToast(data.detail || "Signup error.");
+          showToast(getErrMsg(data, "Signup error."));
         }
       }
     }
@@ -1058,7 +1075,7 @@
       const name = document.getElementById("tr-batch-name").value.trim();
       if (!name) return showToast("Enter batch name.");
       const { status, data } = await apiCall("/batches", "POST", { name });
-      showToast(data.message || data.detail);
+      showToast(getErrMsg(data, "Batch created."));
       if (status === 200) document.getElementById("tr-batch-name").value = "";
     }
 
@@ -1073,7 +1090,7 @@
         document.getElementById("invite-token-val").textContent = token;
         showToast("Invite token generated.");
       } else {
-        showToast(data.detail || "Error generating invite.");
+        showToast(getErrMsg(data, "Error generating invite."));
       }
     }
 
@@ -1094,7 +1111,7 @@
       if (body.start_time.length === 5) body.start_time += ":00";
       if (body.end_time.length === 5) body.end_time += ":00";
       const { data } = await apiCall("/sessions", "POST", body);
-      showToast(data.message || data.detail);
+      showToast(getErrMsg(data, "Session created."));
     }
 
     async function loadSessionAttendance() {
@@ -1110,7 +1127,7 @@
         document.getElementById("tr-roster-table-wrap").classList.remove("hidden");
         showToast(`Loaded ${data.records.length} records.`);
       } else {
-        showToast(data.detail || "Error loading records.");
+        showToast(getErrMsg(data, "Error loading records."));
       }
     }
 
@@ -1118,7 +1135,7 @@
       const token = document.getElementById("st-join-token").value.trim();
       if (!token) return showToast("Paste an invite token.");
       const { data } = await apiCall("/batches/join", "POST", { token });
-      showToast(data.message || data.detail);
+      showToast(getErrMsg(data, "Joined batch."));
     }
 
     async function markAttendance() {
@@ -1126,7 +1143,7 @@
       const status = document.getElementById("st-mark-status").value;
       if (!sid) return showToast("Enter session ID.");
       const { data } = await apiCall("/attendance/mark", "POST", { session_id: sid, status });
-      showToast(data.message || data.detail);
+      showToast(getErrMsg(data, "Attendance marked."));
     }
 
     async function loadBatchSummary() {
@@ -1141,7 +1158,7 @@
         document.getElementById("stat-b-absent").textContent = data.absent;
         showToast("Summary loaded.");
       } else {
-        showToast(data.detail || "Error loading summary.");
+        showToast(getErrMsg(data, "Error loading summary."));
       }
     }
 
@@ -1164,7 +1181,7 @@
         showToast("Monitoring token authorized.");
         loadMonitoringFeed();
       } else {
-        showToast(data.detail || "Authorization failed.");
+        showToast(getErrMsg(data, "Authorization failed."));
       }
     }
 
