@@ -4,13 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SkillBridge Role Login</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <style>
     :root {
-      --bg: #f5f0e6;
-      --ink: #1f2f2a;
+      --bg: #f6f3ec;
+      --ink: #14201e;
       --panel: #ffffff;
-      --brand: #136f63;
-      --accent: #d97706;
+      --brand: #0b5d57;
+      --accent: #c8641c;
       --line: #ded5c5;
     }
     * { box-sizing: border-box; }
@@ -20,19 +21,19 @@
       display: grid;
       place-items: start center;
       padding: 24px 16px;
-      font-family: "Space Grotesk", "Segoe UI", sans-serif;
+      font-family: "Inter", -apple-system, "Segoe UI", sans-serif;
       color: var(--ink);
-      background: radial-gradient(circle at 20% 10%, #ece1c6 0%, #f8f5ec 45%),
-                  linear-gradient(135deg, #f8f5ec 0%, #f1ebdc 100%);
+      background: #f6f3ec;
     }
     .card {
       width: min(920px, 100%);
-      border-radius: 18px;
+      border-radius: 12px;
       background: var(--panel);
       border: 1px solid var(--line);
       padding: 28px;
-      box-shadow: 0 24px 48px rgba(0, 0, 0, 0.08);
+      box-shadow: 0 1px 0 rgba(0,0,0,.04);
     }
+    h1, h2 { font-family: "Fraunces", Georgia, serif; font-weight: 600; letter-spacing: -0.01em; }
     h1 { margin: 0 0 10px; font-size: clamp(1.4rem, 3vw, 1.9rem); }
     h2 { margin: 0 0 10px; font-size: 1.1rem; }
     p { margin: 0 0 16px; color: #4f615e; }
